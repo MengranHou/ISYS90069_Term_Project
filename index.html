@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Peds Fever Antibiotic DSS (Demo with Antibiotic Suggestions)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  :root{
+    --bg:#ffffff; --text:#111827; --muted:#6b7280; --border:#e5e7eb;
+    --ok:#10b981; --warn:#f59e0b; --bad:#ef4444; --primary:#4f46e5;
+  }
+  body{margin:0; background:#f3f4f6; font-family:system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif; display:flex; align-items:center; justify-content:center; min-height:100vh}
+  .modal{width:min(760px,95vw); background:var(--bg); border:1px solid var(--border); border-radius:16px; box-shadow:0 20px 60px rgba(0,0,0,.15)}
+  .content{padding:20px 20px 12px}
+  .title{margin:0 0 6px; font-weight:700; font-size:18px; color:var(--text)}
+  .grid{display:grid; grid-template-columns:1fr; gap:12px}
+  .panel{border:1px solid var(--border); border-radius:12px; background:#fff}
+  .p16{padding:14px 16px}
+  .row{display:flex; gap:12px; align-items:baseline}
+  .led{width:10px;height:10px;border-radius:999px}
+  .pill{display:inline-flex;align-items:center;gap:8px;padding:8px 12px;border:1px solid var(--border);border-radius:12px;background:#fafafa}
+  .big{font-size:20px;font-weight:700}
+  .muted{color:var(--muted);font-size:13px}
+  .chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+  .chip{border:1px solid var(--border);background:#f9fafb;padding:6px 10px;border-radius:999px;font-size:12px}
+  .ab-list{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px}
+  .ab{border:1px solid var(--border);border-radius:10px;padding:10px;background:#fcfcff}
+  .ab h4{margin:0 0 4px;font-size:14px}
+  .bar{height:8px;border-radius:6px;background:#eef;overflow:hidden}
+  .bar > i{display:block;height:100%;;background:#4f46e5}
+  .footer{display:flex;gap:10px;justify-content:flex-end;padding:12px 16px;border-top:1px solid var(--border);background:#fcfcfc;border-radius:0 0 16px 16px}
+  .btn{padding:10px 14px;border-radius:12px;border:1px solid var(--border);background:#fff;cursor:pointer}
+  .btn.primary{background:var(--primary);color:#fff;border-color:var(--primary)}
+  .audit{font-size:12px;color:var(--muted);margin-right:auto;padding:10px 0 0 6px}
+</style>
+</head>
+<body>
+
+<div class="modal" role="dialog" aria-modal="true" aria-label="Antibiotic Decision Support">
+  <div class="content">
+    <h3 class="title">Antibiotic Decision Support</h3>
+
+    <div class="grid">
+
+      <!-- Risk and Antibiotics Recommendation -->
+      <div class="panel p16">
+        <div class="row">
+          <span class="pill">
+            <span class="led" id="led"></span>
+            <span class="big" id="riskText">--%</span>
+            <span class="muted">IBI risk</span>
+          </span>
+          <span class="pill" id="recBadge"><b id="recText">Calculating…</b> <span class="muted" id="confText"></span></span>
+        </div>
+      </div>
+
+      <!-- Explains the basis of the Conclusion -->
+      <div class="panel p16">
+        <div class="row" style="justify-content:space-between;">
+          <div class="big" style="font-size:16px">Why this conclusion</div>
+          <span class="muted" id="metaNote"></span>
+        </div>
+        <div class="chips" id="explainChips"></div>
+      </div>
+
+      <!-- Specific Antibiotic Recommendations -->
+      <div class="panel p16" id="abPanel" style="display:none">
+        <div class="big" style="font-size:16px">Suggested antibiotics (with recommendation score)</div>
+        <div class="ab-list" id="abList"></div>
+        <div class="muted" style="margin-top:6px">* Recommendation scores are model-derived utilities (0–100). Consider local guidelines, allergies, renal dosing, and cultures.</div>
+      </div>
+
+    </div>
+  </div>
+
+  <div class="footer">
+    <div class="audit" id="audit"></div>
+    <button class="btn" id="dismiss">Ignore</button>
+    <button class="btn primary" id="accept">Accept</button>
+  </div>
+</div>
+
+<script>
+// ----------------------- Make up Dataset -----------------------
+const demoCases = {
+  // High Risk
+  case_high: {
+    ibiRisk: 0.81,            // 81%
+    recommend: "Yes — start empiric antibiotics",
+    confidence: 0.91,
+    reasons: [
+      "High fever 39.6°C",
+      "CRP 152 mg/L (high)",
+      "PCT 3.2 ng/mL (elevated)",
+      "WBC 17.8×10⁹/L (leukocytosis)"
+    ],
+    antibiotics: [
+      { class: "Third-gen cephalosporin", example: "Ceftriaxone (IV)", score: 91, rationale: "Broad empiric coverage for SBI; daily dosing" },
+      { class: "Aminoglycoside (add-on)", example: "Gentamicin (IV)", score: 68, rationale: "Synergy for suspected sepsis/UTI; monitor renal function" },
+      { class: "Penicillin + β-lactamase inhibitor", example: "Ampicillin–Sulbactam (IV)", score: 57, rationale: "If Listeria/enterococcus coverage considered (age-dependent)" }
+    ],
+    note: "Obtain cultures if possible prior to antibiotics; consider admission and IV therapy."
+  }
+};
+
+const current = demoCases.case_high;
+
+function pct(x){ return Math.round(x*100); }
+
+function renderCase(c){
+  const led = document.getElementById("led");
+  const riskText = document.getElementById("riskText");
+  const recText  = document.getElementById("recText");
+  const confText = document.getElementById("confText");
+  const explainChips = document.getElementById("explainChips");
+  const abPanel = document.getElementById("abPanel");
+  const abList  = document.getElementById("abList");
+  const metaNote= document.getElementById("metaNote");
+
+  riskText.textContent = `${pct(c.ibiRisk)}%`;
+  recText.textContent  = (c.recommend === "No") ? "Antibiotics not recommended"
+                    : (c.recommend.startsWith("Yes")) ? "Recommend antibiotics"
+                    : "Consider further evaluation";
+  confText.textContent = `Confidence ${pct(c.confidence)}%`;
+
+
+  let color = "var(--warn)";
+  if(c.ibiRisk >= 0.7) color = "var(--bad)";
+  else if(c.ibiRisk < 0.3) color = "var(--ok)";
+  led.style.background = color;
+
+  explainChips.innerHTML = c.reasons.map(r=>`<span class="chip">${r}</span>`).join("");
+  metaNote.textContent = c.note || "";
+
+  if(c.antibiotics && c.antibiotics.length){
+    abPanel.style.display = "";
+    abList.innerHTML = c.antibiotics.map(a=>`
+      <div class="ab">
+        <h4>${a.class}</h4>
+        <div class="muted">Example: ${a.example}</div>
+        <div class="bar" style="margin:8px 0"><i style="width:${a.score}%"></i></div>
+        <div class="muted">Recommendation score: <b>${a.score}</b>/100</div>
+        <div class="muted" style="margin-top:4px">${a.rationale}</div>
+      </div>
+    `).join("");
+  } else {
+    abPanel.style.display = "none";
+    abList.innerHTML = "";
+  }
+}
+
+renderCase(current);
+
+document.getElementById("accept").onclick = ()=>{
+  document.getElementById("audit").textContent = "Accepted • " + new Date().toLocaleString();
+};
+document.getElementById("dismiss").onclick = ()=>{
+  document.getElementById("audit").textContent = "Dismissed • " + new Date().toLocaleString();
+};
+</script>
+</body>
+</html>
